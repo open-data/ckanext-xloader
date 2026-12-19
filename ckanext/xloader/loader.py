@@ -162,6 +162,17 @@ def _clear_datastore_resource(resource_id):
 
 def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encoding=None, logger=None):
     '''Loads a CSV into DataStore. Does not create the indexes.'''
+    # (canada fork only): open_canada_id support
+    recomb_edit_using__id = False
+    if 'recombinant_published_resource_chromo' in p.toolkit.h:
+        chromo = p.toolkit.h.recombinant_published_resource_chromo(resource_id)
+        if chromo:
+            recomb_edit_using__id = chromo.get('edit_using__id', False)
+    recomb_edit_using__id = True  # DEV
+    if recomb_edit_using__id:
+        logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
+                    'excpecting "_id" column header')
+
     # (canada fork only): add capability for static encoding and dialect
     if not encoding:
         decoding_result = detect_encoding(csv_filepath)
@@ -210,6 +221,11 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         for header in headers
         if header.strip()
     ]
+
+    # (canada fork only): open_canada_id support
+    if recomb_edit_using__id:
+        # always ignore _id csv col header
+        headers = [h for h in headers if h != '_id']
 
     # TODO worry about csv header name problems
     # e.g. duplicate names
@@ -352,6 +368,11 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         #    the PostgreSQL server, using the same protocol as pgloader uses.
         # 4. COPY FROM STDIN - not quite as fast as COPY from a file, but avoids
         #    the superuser issue. <-- picked
+
+        # (canada fork only): open_canada_id support
+        if recomb_edit_using__id:
+            # always expect the _id psql column insertion
+            headers = ['_id'] + headers
 
         raw_connection = engine.raw_connection()
         try:
