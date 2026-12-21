@@ -15,6 +15,8 @@ from six.moves import zip
 from tabulator import config as tabulator_config, EncodingError, Stream, TabulatorException
 from unidecode import unidecode
 
+# (canada fork only): fresh context
+from ckan import model
 import ckan.plugins as p
 
 from .job_exceptions import FileCouldNotBeLoadedError, LoaderError
@@ -241,37 +243,8 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
     logger.info('Ensuring character coding is UTF8')
     f_write = tempfile.NamedTemporaryFile(suffix=file_format, delete=False)
     try:
-        save_args = {'target': f_write.name, 'format': 'csv', 'encoding': 'utf-8', 'delimiter': delimiter}
-        try:
-            with UnknownEncodingStream(csv_filepath, file_format, decoding_result,
-                                       skip_rows=skip_rows, dialect=dialect,
-                                       force_encoding=bool(encoding),
-                                       logger=(logger if not has_logged_dialect else None)) as stream:
-                # (canada fork only): strip trailing whitespace from cell values
-                super_iter = stream.iter
-                def strip_white_space_iter():
-                    for row in super_iter():
-                        for _index, _cell in enumerate(row):
-                            if isinstance(_cell, str):
-                                row[_index] = _cell.strip()
-                        yield row
-                stream.iter = strip_white_space_iter
-                stream.save(**save_args)
-                has_logged_dialect = True
-        except (EncodingError, UnicodeDecodeError):
-            with Stream(csv_filepath, format=file_format, encoding=SINGLE_BYTE_ENCODING,
-                        skip_rows=skip_rows) as stream:
-                # (canada fork only): strip trailing whitespace from cell values
-                super_iter = stream.iter
-                def strip_white_space_iter():
-                    for row in super_iter():
-                        for _index, _cell in enumerate(row):
-                            if isinstance(_cell, str):
-                                row[_index] = _cell.strip()
-                        yield row
-                stream.iter = strip_white_space_iter
-                stream.save(**save_args)
-        csv_filepath = f_write.name
+        # (canada fork only): serialize arrays
+        # moved tmp file stream block below field guessing
 
         # datastore db connection
         engine = get_write_engine()
@@ -319,9 +292,88 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
 
         logger.info('Fields: %s', fields)
 
+        # (canada fork only): serialize arrays
+        array_fields = {
+            f['id']
+            for f in fields
+            if f.get('type') == '_text'
+        }
+        array_indices = {
+            i for i, f in enumerate(fields, start=(1 if has_id_col else 0))
+            if f['id'] in array_fields
+        }
+
+        print('    ')
+        print('DEBUGGING::load_csv::STEP 1')
+        print('    ')
+        print(array_fields)
+        print(array_indices)
+        print('    ')
+
+        # (canada fork only): serialize arrays
+        save_args = {'target': f_write.name, 'format': 'csv', 'encoding': 'utf-8', 'delimiter': delimiter}
+        try:
+            with UnknownEncodingStream(csv_filepath, file_format, decoding_result,
+                                       skip_rows=skip_rows, dialect=dialect,
+                                       force_encoding=bool(encoding),
+                                       logger=(logger if not has_logged_dialect else None)) as stream:
+                # (canada fork only): strip trailing whitespace from cell values
+                # (canada fork only): serialize arrays
+                super_iter = stream.iter
+                def strip_white_space_iter():
+                    for row in super_iter():
+                        for _index, _cell in enumerate(row):
+                            if isinstance(_cell, str):
+                                _cell = _cell.strip()
+                                if _index in array_indices and _cell:
+                                    _vals = _cell.split(',')
+                                    _cell = '{' + ','.join(
+                                        '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+                                        for v in _vals
+                                    ) + '}'
+                                print('    ')
+                                print('DEBUGGING::load_csv::STEP 2')
+                                print('    ')
+                                print(_index)
+                                print(_cell)
+                                print('    ')
+                                row[_index] = _cell
+                        yield row
+                stream.iter = strip_white_space_iter
+                stream.save(**save_args)
+                has_logged_dialect = True
+        except (EncodingError, UnicodeDecodeError):
+            with Stream(csv_filepath, format=file_format, encoding=SINGLE_BYTE_ENCODING,
+                        skip_rows=skip_rows) as stream:
+                # (canada fork only): strip trailing whitespace from cell values
+                # (canada fork only): serialize arrays
+                super_iter = stream.iter
+                def strip_white_space_iter():
+                    for row in super_iter():
+                        for _index, _cell in enumerate(row):
+                            if isinstance(_cell, str):
+                                _cell = _cell.strip()
+                                if _index in array_indices and _cell:
+                                    _vals = _cell.split(',')
+                                    _cell = '{' + ','.join(
+                                        '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+                                        for v in _vals
+                                    ) + '}'
+                                print('    ')
+                                print('DEBUGGING::load_csv::STEP 2.5')
+                                print('    ')
+                                print(_index)
+                                print(_cell)
+                                print('    ')
+                                row[_index] = _cell
+                        yield row
+                stream.iter = strip_white_space_iter
+                stream.save(**save_args)
+        csv_filepath = f_write.name
+
         # Create table
-        from ckan import model
-        context = {'model': model, 'ignore_auth': True}
+        # (canada fork only): fresh context
+        context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
         data_dict = dict(
             resource_id=resource_id,
             fields=fields,
@@ -426,8 +478,8 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
 
 
 def create_column_indexes(fields, resource_id, logger):
-    from ckan import model
-    context = {'model': model, 'ignore_auth': True}
+    # (canada fork only): fresh context
+    context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
     data_dict = dict(
         resource_id=resource_id,
         fields=fields,
@@ -550,14 +602,8 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
                                force_encoding=bool(encoding),
                                logger=(logger if not has_logged_dialect else None)) as stream:
         has_logged_dialect = True
-        def row_iterator():
-            for row in stream:
-                data_row = {}
-                for index, cell in enumerate(row):
-                    data_row[headers[index]] = cell
-                yield data_row
-        result = row_iterator()
-
+        # (canada fork only): serialize arrays
+        # moved headers_dicts above row_iterator
         headers_dicts = [dict(id=field[0], type=TYPE_MAPPING[str(field[1])])
                          for field in zip(headers, types)]
 
@@ -568,10 +614,57 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
                     h['info'] = existing_info[h['id']]
                     # create columns with types user requested
                     type_override = existing_info[h['id']].get('type_override')
+                    print('    ')
+                    print('DEBUGGING::load_table::STEP 1')
+                    print('    ')
+                    print(type_override)
+                    print('    ')
                     if type_override in list(_TYPE_MAPPING.values()):
                         h['type'] = type_override
 
-        logger.info('Determined headers and types: %s', headers_dicts)
+        # (canada fork only): serialize arrays
+        array_fields = {
+            f['id']
+            for f in headers_dicts
+            if f.get('type') == '_text'
+        }
+        array_indices = {
+            i for i, f in enumerate(headers_dicts, start=(1 if has_id_col else 0))
+            if f['id'] in array_fields
+        }
+        print('    ')
+        print('DEBUGGING::load_table::STEP 2')
+        print('    ')
+        print(array_fields)
+        print(array_indices)
+        print('    ')
+
+        def row_iterator():
+            for row in stream:
+                data_row = {}
+                for index, cell in enumerate(row):
+                    # (canada fork only): strip trailing whitespace from cell values
+                    # (canada fork only): serialize arrays
+                    if isinstance(cell, str):
+                        cell = cell.strip()
+                        if index in array_indices and cell:
+                            _vals = cell.split(',')
+                            cell = '{' + ','.join(
+                                '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+                                for v in _vals
+                            ) + '}'
+                        print('    ')
+                        print('DEBUGGING::load_table::STEP 3')
+                        print('    ')
+                        print(index)
+                        print(cell)
+                        print('    ')
+                    data_row[headers[index]] = cell
+                yield data_row
+        result = row_iterator()
+
+        logger.info('Determined headers and types: %s',
+                    [h for h in headers_dicts if h['id'] != '_id'])
 
         '''
         Delete or truncate existing datastore table before proceeding,
@@ -689,8 +782,8 @@ def send_resource_to_datastore(resource_id, headers, records, created_table):
                'fields': headers,
                'force': True}
 
-    from ckan import model
-    context = {'model': model, 'ignore_auth': True}
+    # (canada fork only): fresh context
+    context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
 
     # (canada fork only): don't constantly call datastore_create
     if not created_table:
@@ -703,6 +796,7 @@ def send_resource_to_datastore(resource_id, headers, records, created_table):
     request = {'resource_id': resource_id,
                'records': records,
                'force': True}
+    context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
     try:
         p.toolkit.get_action('datastore_upsert')(context, request)
     except p.toolkit.ValidationError as e:
@@ -711,8 +805,8 @@ def send_resource_to_datastore(resource_id, headers, records, created_table):
 
 
 def delete_datastore_resource(resource_id):
-    from ckan import model
-    context = {'model': model, 'user': '', 'ignore_auth': True, 'agent': 'xloader'}
+    # (canada fork only): fresh context
+    context = p.toolkit.fresh_context({'model': model, 'user': '', 'ignore_auth': True, 'agent': 'xloader'})
     try:
         p.toolkit.get_action('datastore_delete')(context, dict(
             id=resource_id, force=True))
