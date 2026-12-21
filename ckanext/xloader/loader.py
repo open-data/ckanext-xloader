@@ -170,7 +170,7 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
             recomb_edit_using__id = chromo.get('edit_using__id', False)
     if recomb_edit_using__id:
         logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
-                    'excpecting "_id" column header')
+                    'expecting "_id" column header')
 
     # (canada fork only): add capability for static encoding and dialect
     if not encoding:
@@ -465,7 +465,7 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
             recomb_edit_using__id = chromo.get('edit_using__id', False)
     if recomb_edit_using__id:
         logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
-                    'excpecting "_id" column header')
+                    'expecting "_id" column header')
 
     # Determine the header row
     logger.info('Determining column names and types')
