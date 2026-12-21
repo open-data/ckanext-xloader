@@ -168,7 +168,6 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         chromo = p.toolkit.h.recombinant_published_resource_chromo(resource_id)
         if chromo:
             recomb_edit_using__id = chromo.get('edit_using__id', False)
-    recomb_edit_using__id = True  # DEV
     if recomb_edit_using__id:
         logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
                     'excpecting "_id" column header')
@@ -223,8 +222,14 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
     ]
 
     # (canada fork only): open_canada_id support
+    has_id_col = '_id' in headers
+    if has_id_col:
+        logger.info('_id column is present')
+    else:
+        logger.info('_id column is NOT present')
     if recomb_edit_using__id:
-        # always ignore _id csv col header
+        # always ignore _id csv col header or else datastore_create
+        # will fail. add _id col back in during psql loading
         headers = [h for h in headers if h != '_id']
 
     # TODO worry about csv header name problems
@@ -370,9 +375,11 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         #    the superuser issue. <-- picked
 
         # (canada fork only): open_canada_id support
-        if recomb_edit_using__id:
-            # always expect the _id psql column insertion
+        if recomb_edit_using__id and has_id_col:
+            # if the original file has the _id col,
+            # expect the _id psql column insertion
             headers = ['_id'] + headers
+            logger.info('Inserting with _id values...')
 
         raw_connection = engine.raw_connection()
         try:
@@ -450,6 +457,15 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
 
     Largely copied from datapusher - see below. Is slower than load_csv.
     '''
+    # (canada fork only): open_canada_id support
+    recomb_edit_using__id = False
+    if 'recombinant_published_resource_chromo' in p.toolkit.h:
+        chromo = p.toolkit.h.recombinant_published_resource_chromo(resource_id)
+        if chromo:
+            recomb_edit_using__id = chromo.get('edit_using__id', False)
+    if recomb_edit_using__id:
+        logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
+                    'excpecting "_id" column header')
 
     # Determine the header row
     logger.info('Determining column names and types')
@@ -521,6 +537,17 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
     headers = [header.strip()[:MAX_COLUMN_LENGTH] for header in headers if header.strip()]
     type_converter = TypeConverter(types=types)
 
+    # (canada fork only): open_canada_id support
+    has_id_col = '_id' in headers
+    if has_id_col:
+        logger.info('_id column is present')
+    else:
+        logger.info('_id column is NOT present')
+    if recomb_edit_using__id:
+        # always ignore _id csv col header or else datastore_create
+        # will fail. add _id col back in during psql loading
+        headers = [h for h in headers if h != '_id']
+
     with UnknownEncodingStream(table_filepath, file_format, decoding_result,
                                skip_rows=skip_rows,
                                post_parse=[type_converter.convert_types], dialect=dialect,
@@ -566,6 +593,13 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
 
         logger.info('Copying to database...')
         count = 0
+
+        # (canada fork only): open_canada_id support
+        if recomb_edit_using__id and has_id_col:
+            # if the original file has the _id col,
+            # expect the _id psql column insertion
+            logger.info('Inserting with _id values...')
+
         # Some types cannot be stored as empty strings and must be converted to None,
         # https://github.com/ckan/ckanext-xloader/issues/182
         non_empty_types = ['timestamp', 'numeric']
@@ -575,6 +609,9 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
             #logger.info('Saving chunk %s', i)
             for row in records:
                 for column_index, column_name in enumerate(row):
+                    # (canada fork only): open_canada_id support
+                    if recomb_edit_using__id and has_id_col and column_name == '_id':
+                        continue
                     if headers_dicts[column_index]['type'] in non_empty_types and row[column_name] == '':
                         row[column_name] = None
             send_resource_to_datastore(resource_id, headers_dicts, records)
