@@ -543,10 +543,6 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
         logger.info('_id column is present')
     else:
         logger.info('_id column is NOT present')
-    if recomb_edit_using__id:
-        # always ignore _id csv col header or else datastore_create
-        # will fail. add _id col back in during psql loading
-        headers = [h for h in headers if h != '_id']
 
     with UnknownEncodingStream(table_filepath, file_format, decoding_result,
                                skip_rows=skip_rows,
@@ -603,6 +599,8 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
         # Some types cannot be stored as empty strings and must be converted to None,
         # https://github.com/ckan/ckanext-xloader/issues/182
         non_empty_types = ['timestamp', 'numeric']
+        # (canada fork only): don't constantly call datastore_create
+        created_table = False
         for i, records in enumerate(chunky(result, 250)):
             count += len(records)
             # (canada fork only): remove excessive logging
@@ -614,7 +612,13 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
                         continue
                     if headers_dicts[column_index]['type'] in non_empty_types and row[column_name] == '':
                         row[column_name] = None
-            send_resource_to_datastore(resource_id, headers_dicts, records)
+            # (canada fork only): open_canada_id support
+            if recomb_edit_using__id:
+                # always ignore _id csv col header or else datastore_create will fail.
+                headers_dicts = [h for h in headers_dicts if h['id'] != '_id']
+            # (canada fork only): don't constantly call datastore_create
+            send_resource_to_datastore(resource_id, headers_dicts, records, created_table)
+            created_table = True
         logger.info('...copying done')
 
     if count:
@@ -675,19 +679,32 @@ def chunky(iterable, n):
         item = list(itertools.islice(it, n))
 
 
-def send_resource_to_datastore(resource_id, headers, records):
+# (canada fork only): don't constantly call datastore_create
+def send_resource_to_datastore(resource_id, headers, records, created_table):
     """
     Stores records in CKAN datastore
     """
+    # (canada fork only): don't constantly call datastore_create
     request = {'resource_id': resource_id,
                'fields': headers,
-               'force': True,
-               'records': records}
+               'force': True}
 
     from ckan import model
     context = {'model': model, 'ignore_auth': True}
+
+    # (canada fork only): don't constantly call datastore_create
+    if not created_table:
+        try:
+            p.toolkit.get_action('datastore_create')(context, request)
+        except p.toolkit.ValidationError as e:
+            raise LoaderError('Validation error creating table: {}'.format(str(e)))
+
+    # (canada fork only): don't constantly call datastore_create
+    request = {'resource_id': resource_id,
+               'records': records,
+               'force': True}
     try:
-        p.toolkit.get_action('datastore_create')(context, request)
+        p.toolkit.get_action('datastore_upsert')(context, request)
     except p.toolkit.ValidationError as e:
         raise LoaderError('Validation error writing rows to db: {}'
                           .format(str(e)))
