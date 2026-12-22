@@ -40,7 +40,8 @@ class XloaderCmd:
         logger.setLevel(logging.DEBUG)
         logger.propagate = False  # in case the config
 
-    def _submit_all_existing(self, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_all_existing(self, sync=False, queue=None, force_table_regen=False):
         from ckanext.datastore.backend \
             import get_all_resources_ids_in_datastore
         resource_ids = get_all_resources_ids_in_datastore()
@@ -55,9 +56,11 @@ class XloaderCmd:
                 print('  Skipping resource {} found in datastore but not in '
                       'metadata'.format(resource_id))
                 continue
-            self._submit_resource(resource_dict, user, indent=2, sync=sync, queue=queue)
+            self._submit_resource(resource_dict, user, indent=2, sync=sync, queue=queue,
+                                  force_table_regen=force_table_regen)
 
-    def _submit_all(self, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_all(self, sync=False, queue=None, force_table_regen=False):
         # submit every package
         # for each package in the package list,
         #   submit each resource w/ _submit_package
@@ -68,9 +71,12 @@ class XloaderCmd:
         user = tk.get_action('get_site_user')(
             {'ignore_auth': True}, {})
         for p_id in package_list:
-            self._submit_package(p_id, user, indent=2, sync=sync, queue=queue)
+            self._submit_package(p_id, user, indent=2, sync=sync, queue=queue,
+                                 force_table_regen=force_table_regen)
 
-    def _submit_package(self, pkg_id, user=None, indent=0, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_package(self, pkg_id, user=None, indent=0, sync=False, queue=None,
+                        force_table_regen=False):
         indentation = ' ' * indent
         if not user:
             user = tk.get_action('get_site_user')(
@@ -90,7 +96,8 @@ class XloaderCmd:
         for resource in pkg['resources']:
             try:
                 resource['package_name'] = pkg['name']  # for debug output
-                self._submit_resource(resource, user, indent=indent + 2, sync=sync, queue=queue)
+                self._submit_resource(resource, user, indent=indent + 2, sync=sync, queue=queue,
+                                      force_table_regen=force_table_regen)
             except Exception as e:
                 self.error_occured = True
                 print(str(e))
@@ -98,7 +105,9 @@ class XloaderCmd:
                     resource['id']))
                 continue
 
-    def _submit_resource(self, resource, user, indent=0, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_resource(self, resource, user, indent=0, sync=False, queue=None,
+                         force_table_regen=False):
         '''resource: resource dictionary
         '''
         indentation = ' ' * indent
@@ -178,7 +187,8 @@ class XloaderCmd:
                 db.drop_job(job_id)
                 # Store details of the job in the db
                 db.add_pending_job(job_id, **_input_dict)
-                xloader_data_into_datastore_(input_dict, job_dict, logger)
+                xloader_data_into_datastore_(input_dict, job_dict, logger,
+                                             force_table_regen=force_table_regen)
                 job_dict['status'] = 'complete'
                 db.mark_job_as_completed(job_id, job_dict)
             except sa.exc.IntegrityError as e:

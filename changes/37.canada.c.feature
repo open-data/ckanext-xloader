@@ -1,0 +1,1 @@
+Now handles/supports `year` and `month` datatypes as `int`, and `money` datatypes as `numeric`. Now allows for a lot more custom datatypes defined in `type_override` during type guessing (`load_table`).

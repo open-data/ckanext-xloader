@@ -38,7 +38,11 @@ def status():
 # (canada fork only): support resource IDs
 # TODO: upstream contrib??
 @click.option('-r', '--resource-id', type=click.STRING, help='A CKAN Resource ID.', required=False)
-def submit(dataset_spec, y, dry_run, queue, sync, resource_id):
+# (canada fork only): force table recreation
+@click.option('-f', '--force-table-regen', is_flag=True, default=False,
+              help='Force tables to be dropped and remade via datastore_create instead of just '
+                   'cleared and inserted into.')
+def submit(dataset_spec, y, dry_run, queue, sync, resource_id, force_table_regen):
     """
         xloader submit [options] <dataset-spec>
     """
@@ -56,18 +60,26 @@ def submit(dataset_spec, y, dry_run, queue, sync, resource_id):
         except ObjectNotFound:
             click.echo('Resource %s not found')
             raise click.Abort()
-        cmd._submit_resource(res_dict, user=user, sync=sync, queue=queue)
+        # (canada fork only): force table recreation
+        cmd._submit_resource(res_dict, user=user, sync=sync, queue=queue,
+                             force_table_regen=force_table_regen)
     elif dataset_spec == 'all':
         cmd._setup_xloader_logger()
-        cmd._submit_all(sync=sync, queue=queue)
+        # (canada fork only): force table recreation
+        cmd._submit_all(sync=sync, queue=queue,
+                        force_table_regen=force_table_regen)
     elif dataset_spec == 'all-existing':
         _confirm_or_abort(y, dry_run)
         cmd._setup_xloader_logger()
-        cmd._submit_all_existing(sync=sync, queue=queue)
+        # (canada fork only): force table recreation
+        cmd._submit_all_existing(sync=sync, queue=queue,
+                                 force_table_regen=force_table_regen)
     elif dataset_spec:
         pkg_name_or_id = dataset_spec
         cmd._setup_xloader_logger()
-        cmd._submit_package(pkg_name_or_id, sync=sync, queue=queue)
+        # (canada fork only): force table recreation
+        cmd._submit_package(pkg_name_or_id, sync=sync, queue=queue,
+                            force_table_regen=force_table_regen)
     else:
         # (canada fork only): support resource IDs
         # TODO: upstream contrib??
