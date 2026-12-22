@@ -128,6 +128,15 @@ def get_job(job_id):
     return result_dict
 
 
+# (canada fork only): handle job state for sync mode
+def drop_job(job_id):
+    """
+    Delete a job by ID.
+    """
+    if get_job(job_id):
+        ENGINE.execute(JOBS_TABLE.delete().where(JOBS_TABLE.c.job_id == job_id))
+
+
 def add_pending_job(job_id, job_type,
                     data=None, metadata=None):
     """Add a new job with status "pending" to the jobs table.

@@ -1,0 +1,1 @@
+Fixed a major issue with XLoader in sync mode not correctly setting the task states.
