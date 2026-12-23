@@ -296,11 +296,10 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
             # (canada fork only): force table recreation
             if force_table_regen:
                 logger.info('Forcing table regeneration...')
-            if force_table_regen or _fields_match(fields, existing_fields, logger):
+            if not force_table_regen and _fields_match(fields, existing_fields, logger):
                 logger.info('Clearing records for "%s" from DataStore.', resource_id)
                 _clear_datastore_resource(resource_id)
             else:
-                # FIXME: ds table still there so datastore_create is only doing alter_table...
                 logger.info('Deleting "%s" from DataStore.', resource_id)
                 delete_datastore_resource(resource_id)
         else:
@@ -388,12 +387,8 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         data_dict['force'] = True  # TODO check this - I don't fully
         # understand read-only/datastore resources
         try:
-            print('    ')
-            print('DEBUGGING::load_csv::datastore_create')
-            print('    ')
-            print(data_dict)
-            print('    ')
             p.toolkit.get_action('datastore_create')(context, data_dict)
+            logger.info('Created/updated DataStore table %s' % resource_id)
         except p.toolkit.ValidationError as e:
             if 'fields' in e.error_dict:
                 # e.g. {'message': None, 'error_dict': {'fields': [u'"***" is not a valid field name']}, '_error_summary': None}  # noqa
@@ -677,12 +672,6 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
                         cell = cell.strip()
                         if index in array_indices and cell:
                             cell = cell.split(',')
-                        print('    ')
-                        print('DEBUGGING::load_table::STEP 3')
-                        print('    ')
-                        print(index)
-                        print(cell)
-                        print('    ')
                     data_row[headers[index]] = cell
                 yield data_row
         result = row_iterator()
@@ -700,7 +689,7 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
             # (canada fork only): force table recreation
             if force_table_regen:
                 logger.info('Forcing table regeneration...')
-            if force_table_regen or _fields_match(headers_dicts, existing_fields, logger):
+            if not force_table_regen and _fields_match(headers_dicts, existing_fields, logger):
                 logger.info('Clearing records for "%s" from DataStore.', resource_id)
                 _clear_datastore_resource(resource_id)
             else:
@@ -732,7 +721,7 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
         if recomb_edit_using__id:
             # always ignore _id csv col header or else datastore_create will fail.
             headers_dicts = [h for h in headers_dicts if h['id'] != '_id']
-            method = 'upsert'
+            method = 'insert'
         for i, records in enumerate(chunky(result, 250)):
             count += len(records)
             # (canada fork only): remove excessive logging
@@ -742,15 +731,13 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
                     # (canada fork only): open_canada_id support
                     if recomb_edit_using__id and has_id_col and column_name == '_id':
                         continue
-                    if headers_dicts[column_index]['type'] in non_empty_types and row[column_name] == '':
+                    _ci = column_index if not has_id_col else column_index - 1
+                    if headers_dicts[_ci]['type'] in non_empty_types and row[column_name] == '':
                         row[column_name] = None
             # (canada fork only): don't constantly call datastore_create
-            print('    ')
-            print('DEBUGGING::load_table::LAST')
-            print('    ')
-            print(records)
-            print('    ')
             send_resource_to_datastore(resource_id, headers_dicts, records, created_table, method)
+            if not created_table:
+                logger.info('Created/updated DataStore table %s' % resource_id)
             created_table = True
         logger.info('...copying done')
 

@@ -297,7 +297,6 @@ def xloader_data_into_datastore_(input, job_dict, logger, force_table_regen=Fals
         and not datastore_resource_exists(resource['id']) \
         and os.path.getsize(tmp_file.name) <= MAX_TYPE_GUESSING_LENGTH
     logger.info("'use_type_guessing' mode is: %s", use_type_guessing)
-    use_type_guessing = False  # DEV
     try:
         if use_type_guessing:
             tabulator_load()
