@@ -181,8 +181,8 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
     '''Loads a CSV into DataStore. Does not create the indexes.'''
     # (canada fork only): open_canada_id support
     recomb_edit_using__id = False
-    if 'recombinant_published_resource_chromo' in p.toolkit.h:
-        chromo = p.toolkit.h.recombinant_published_resource_chromo(resource_id)
+    if 'get_recombinant_chromo_by_resource_id' in p.toolkit.h:
+        chromo = p.toolkit.h.get_recombinant_chromo_by_resource_id(resource_id)
         if chromo:
             recomb_edit_using__id = chromo.get('edit_using__id', False)
     if recomb_edit_using__id:
@@ -519,8 +519,8 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
     '''
     # (canada fork only): open_canada_id support
     recomb_edit_using__id = False
-    if 'recombinant_published_resource_chromo' in p.toolkit.h:
-        chromo = p.toolkit.h.recombinant_published_resource_chromo(resource_id)
+    if 'get_recombinant_chromo_by_resource_id' in p.toolkit.h:
+        chromo = p.toolkit.h.get_recombinant_chromo_by_resource_id(resource_id)
         if chromo:
             recomb_edit_using__id = chromo.get('edit_using__id', False)
     if recomb_edit_using__id:
