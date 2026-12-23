@@ -244,7 +244,7 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         logger.info('_id column is present')
     else:
         logger.info('_id column is NOT present')
-    if recomb_edit_using__id:
+    if recomb_edit_using__id or has_id_col:
         # always ignore _id csv col header or else datastore_create
         # will fail. add _id col back in during psql loading
         headers = [h for h in headers if h != '_id']
@@ -433,7 +433,7 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         #    the superuser issue. <-- picked
 
         # (canada fork only): open_canada_id support
-        if recomb_edit_using__id and has_id_col:
+        if (recomb_edit_using__id and has_id_col) or has_id_col:
             # if the original file has the _id col,
             # expect the _id psql column insertion
             headers = ['_id'] + headers
@@ -718,7 +718,7 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
             if h['type'] == 'money':
                 h['type'] = 'numeric'
         # (canada fork only): open_canada_id support
-        if recomb_edit_using__id:
+        if recomb_edit_using__id or has_id_col:
             # always ignore _id csv col header or else datastore_create will fail.
             headers_dicts = [h for h in headers_dicts if h['id'] != '_id']
             method = 'insert'
@@ -729,7 +729,7 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
             for row in records:
                 for column_index, column_name in enumerate(row):
                     # (canada fork only): open_canada_id support
-                    if recomb_edit_using__id and has_id_col and column_name == '_id':
+                    if ((recomb_edit_using__id and has_id_col) or has_id_col) and column_name == '_id':
                         continue
                     _ci = column_index if not has_id_col else column_index - 1
                     if headers_dicts[_ci]['type'] in non_empty_types and row[column_name] == '':
