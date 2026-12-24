@@ -277,6 +277,9 @@ def xloader_hook(context, data_dict):
     task['state'] = status
     task['last_updated'] = str(datetime.datetime.utcnow())
     task['error'] = data_dict.get('error')
+    # (canada fork only): handle job state for sync mode
+    if 'job_id' in data_dict:
+        task['value'] = json.dumps({'job_id': data_dict['job_id']})
 
     resubmit = False
 

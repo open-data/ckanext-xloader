@@ -1,0 +1,1 @@
+Allow loading `_id` values from XLoadering files into the DataStore for Recombinant Combined Resources using `edit_using__id`. This allows for the unique sequences to be loaded into the Public DataStore.

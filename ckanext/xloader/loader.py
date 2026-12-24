@@ -15,6 +15,8 @@ from six.moves import zip
 from tabulator import config as tabulator_config, EncodingError, Stream, TabulatorException
 from unidecode import unidecode
 
+# (canada fork only): fresh context
+from ckan import model
 import ckan.plugins as p
 
 from .job_exceptions import FileCouldNotBeLoadedError, LoaderError
@@ -127,6 +129,14 @@ def _fields_match(fields, existing_fields, logger):
             existing_fields.pop(index)
             break
 
+    # (canada fork only): ignore _id fields
+    # drop the generated '_id' field
+    fields = list(fields)  # copy as to not change og dicts
+    for index in range(len(fields)):
+        if fields[index]['id'] == '_id':
+            fields.pop(index)
+            break
+
     # fail fast if number of fields doesn't match
     field_count = len(fields)
     if field_count != len(existing_fields):
@@ -139,6 +149,11 @@ def _fields_match(fields, existing_fields, logger):
         for existing_index in range(field_count):
             existing_field_id = existing_fields[existing_index]['id']
             if field_id == existing_field_id:
+                # (canada fork only): recombinant special types
+                if existing_fields[existing_index]['type'] in ('year', 'month'):
+                    existing_fields[existing_index]['type'] = 'int'
+                if existing_fields[existing_index]['type'] == 'money':
+                    existing_fields[existing_index]['type'] = 'numeric'
                 if fields[index]['type'] == existing_fields[existing_index]['type']:
                     break
                 else:
@@ -160,8 +175,20 @@ def _clear_datastore_resource(resource_id):
         conn.execute('TRUNCATE TABLE "{}"'.format(resource_id))
 
 
-def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encoding=None, logger=None):
+# (canada fork only): force table recreation
+def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encoding=None, logger=None,
+             force_table_regen=False):
     '''Loads a CSV into DataStore. Does not create the indexes.'''
+    # (canada fork only): open_canada_id support
+    recomb_edit_using__id = False
+    if 'get_recombinant_chromo_by_resource_id' in p.toolkit.h:
+        chromo = p.toolkit.h.get_recombinant_chromo_by_resource_id(resource_id)
+        if chromo:
+            recomb_edit_using__id = chromo.get('edit_using__id', False)
+    if recomb_edit_using__id:
+        logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
+                    'expecting "_id" column header')
+
     # (canada fork only): add capability for static encoding and dialect
     if not encoding:
         decoding_result = detect_encoding(csv_filepath)
@@ -211,6 +238,17 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         if header.strip()
     ]
 
+    # (canada fork only): open_canada_id support
+    has_id_col = '_id' in headers
+    if has_id_col:
+        logger.info('_id column is present')
+    else:
+        logger.info('_id column is NOT present')
+    if recomb_edit_using__id or has_id_col:
+        # always ignore _id csv col header or else datastore_create
+        # will fail. add _id col back in during psql loading
+        headers = [h for h in headers if h != '_id']
+
     # TODO worry about csv header name problems
     # e.g. duplicate names
 
@@ -220,37 +258,8 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
     logger.info('Ensuring character coding is UTF8')
     f_write = tempfile.NamedTemporaryFile(suffix=file_format, delete=False)
     try:
-        save_args = {'target': f_write.name, 'format': 'csv', 'encoding': 'utf-8', 'delimiter': delimiter}
-        try:
-            with UnknownEncodingStream(csv_filepath, file_format, decoding_result,
-                                       skip_rows=skip_rows, dialect=dialect,
-                                       force_encoding=bool(encoding),
-                                       logger=(logger if not has_logged_dialect else None)) as stream:
-                # (canada fork only): strip trailing whitespace from cell values
-                super_iter = stream.iter
-                def strip_white_space_iter():
-                    for row in super_iter():
-                        for _index, _cell in enumerate(row):
-                            if isinstance(_cell, str):
-                                row[_index] = _cell.strip()
-                        yield row
-                stream.iter = strip_white_space_iter
-                stream.save(**save_args)
-                has_logged_dialect = True
-        except (EncodingError, UnicodeDecodeError):
-            with Stream(csv_filepath, format=file_format, encoding=SINGLE_BYTE_ENCODING,
-                        skip_rows=skip_rows) as stream:
-                # (canada fork only): strip trailing whitespace from cell values
-                super_iter = stream.iter
-                def strip_white_space_iter():
-                    for row in super_iter():
-                        for _index, _cell in enumerate(row):
-                            if isinstance(_cell, str):
-                                row[_index] = _cell.strip()
-                        yield row
-                stream.iter = strip_white_space_iter
-                stream.save(**save_args)
-        csv_filepath = f_write.name
+        # (canada fork only): serialize arrays
+        # moved tmp file stream block below field guessing
 
         # datastore db connection
         engine = get_write_engine()
@@ -284,7 +293,10 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
             Otherwise the COPY will append to the existing table.
             And if the fields have significantly changed, it may also fail.
             '''
-            if _fields_match(fields, existing_fields, logger):
+            # (canada fork only): force table recreation
+            if force_table_regen:
+                logger.info('Forcing table regeneration...')
+            if not force_table_regen and _fields_match(fields, existing_fields, logger):
                 logger.info('Clearing records for "%s" from DataStore.', resource_id)
                 _clear_datastore_resource(resource_id)
             else:
@@ -298,9 +310,75 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
 
         logger.info('Fields: %s', fields)
 
+        # (canada fork only): serialize arrays
+        array_fields = {
+            f['id']
+            for f in fields
+            if f.get('type') == '_text'
+        }
+        array_indices = {
+            i for i, f in enumerate(fields, start=(1 if has_id_col else 0))
+            if f['id'] in array_fields
+        }
+
+        # (canada fork only): serialize arrays
+        save_args = {'target': f_write.name, 'format': 'csv', 'encoding': 'utf-8', 'delimiter': delimiter}
+        try:
+            with UnknownEncodingStream(csv_filepath, file_format, decoding_result,
+                                       skip_rows=skip_rows, dialect=dialect,
+                                       force_encoding=bool(encoding),
+                                       logger=(logger if not has_logged_dialect else None)) as stream:
+                # (canada fork only): strip trailing whitespace from cell values
+                # (canada fork only): serialize arrays
+                super_iter = stream.iter
+                def strip_white_space_iter():
+                    for _i, row in enumerate(super_iter()):
+                        for _index, _cell in enumerate(row):
+                            if isinstance(_cell, str):
+                                _cell = _cell.strip()
+                                if _i > 0 and _index in array_indices and _cell:
+                                    _vals = _cell.split(',')
+                                    _cell = '{' + ','.join(
+                                        '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+                                        for v in _vals
+                                    ) + '}'
+                                row[_index] = _cell
+                        yield row
+                stream.iter = strip_white_space_iter
+                stream.save(**save_args)
+                has_logged_dialect = True
+        except (EncodingError, UnicodeDecodeError):
+            with Stream(csv_filepath, format=file_format, encoding=SINGLE_BYTE_ENCODING,
+                        skip_rows=skip_rows) as stream:
+                # (canada fork only): strip trailing whitespace from cell values
+                # (canada fork only): serialize arrays
+                super_iter = stream.iter
+                def strip_white_space_iter():
+                    for _i, row in enumerate(super_iter()):
+                        for _index, _cell in enumerate(row):
+                            if isinstance(_cell, str):
+                                _cell = _cell.strip()
+                                if _i > 0 and _index in array_indices and _cell:
+                                    _vals = _cell.split(',')
+                                    _cell = '{' + ','.join(
+                                        '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"'
+                                        for v in _vals
+                                    ) + '}'
+                                row[_index] = _cell
+                        yield row
+                stream.iter = strip_white_space_iter
+                stream.save(**save_args)
+        csv_filepath = f_write.name
+
         # Create table
-        from ckan import model
-        context = {'model': model, 'ignore_auth': True}
+        # (canada fork only): fresh context
+        context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
+        # (canada fork only): recombinant special types
+        for f in fields:
+            if f['type'] in ('year', 'month'):
+                f['type'] = 'int'
+            if f['type'] == 'money':
+                f['type'] = 'numeric'
         data_dict = dict(
             resource_id=resource_id,
             fields=fields,
@@ -310,6 +388,7 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         # understand read-only/datastore resources
         try:
             p.toolkit.get_action('datastore_create')(context, data_dict)
+            logger.info('Created/updated DataStore table %s' % resource_id)
         except p.toolkit.ValidationError as e:
             if 'fields' in e.error_dict:
                 # e.g. {'message': None, 'error_dict': {'fields': [u'"***" is not a valid field name']}, '_error_summary': None}  # noqa
@@ -353,6 +432,13 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
         # 4. COPY FROM STDIN - not quite as fast as COPY from a file, but avoids
         #    the superuser issue. <-- picked
 
+        # (canada fork only): open_canada_id support
+        if (recomb_edit_using__id and has_id_col) or has_id_col:
+            # if the original file has the _id col,
+            # expect the _id psql column insertion
+            headers = ['_id'] + headers
+            logger.info('Inserting with _id values...')
+
         raw_connection = engine.raw_connection()
         try:
             cur = raw_connection.cursor()
@@ -374,6 +460,34 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
                                 encoding='UTF8',
                             ),
                             f)
+                        # (canada fork only): open_canada_id support
+                        if has_id_col:
+                            logger.info('Resetting _id sequence...')
+                            table = identifier(resource_id)
+                            cur.execute(
+                                """
+                                SELECT pg_get_serial_sequence(%s, '_id')
+                                """,
+                                (resource_id,)
+                            )
+                            sequence = cur.fetchone()[0]
+                            if sequence:
+                                cur.execute(
+                                    """
+                                    SELECT setval(
+                                        %s::regclass,
+                                        GREATEST(
+                                            COALESCE(
+                                                (SELECT MAX("_id") FROM {table}),
+                                                1
+                                            ),
+                                            nextval(%s::regclass)
+                                        ),
+                                        true
+                                    )
+                                    """.format(table=table),
+                                    (sequence, sequence)
+                                )
                     except psycopg2.DataError as e:
                         # e is a str but with foreign chars e.g.
                         # 'extra data: "paul,pa\xc3\xbcl"\n'
@@ -398,8 +512,8 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
 
 
 def create_column_indexes(fields, resource_id, logger):
-    from ckan import model
-    context = {'model': model, 'ignore_auth': True}
+    # (canada fork only): fresh context
+    context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
     data_dict = dict(
         resource_id=resource_id,
         fields=fields,
@@ -423,12 +537,23 @@ def create_column_indexes(fields, resource_id, logger):
         logger.info('...column indexes created.')
 
 
-def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, encoding=None, logger=None):
+# (canada fork only): force table recreation
+def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, encoding=None, logger=None,
+               force_table_regen=False):
     '''Loads an Excel file (or other tabular data recognized by tabulator)
     into Datastore and creates indexes.
 
     Largely copied from datapusher - see below. Is slower than load_csv.
     '''
+    # (canada fork only): open_canada_id support
+    recomb_edit_using__id = False
+    if 'get_recombinant_chromo_by_resource_id' in p.toolkit.h:
+        chromo = p.toolkit.h.get_recombinant_chromo_by_resource_id(resource_id)
+        if chromo:
+            recomb_edit_using__id = chromo.get('edit_using__id', False)
+    if recomb_edit_using__id:
+        logger.info('This is a Recombinant Combined Resource with "edit_using__id": '
+                    'expecting "_id" column header')
 
     # Determine the header row
     logger.info('Determining column names and types')
@@ -500,34 +625,87 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
     headers = [header.strip()[:MAX_COLUMN_LENGTH] for header in headers if header.strip()]
     type_converter = TypeConverter(types=types)
 
+    # (canada fork only): open_canada_id support
+    has_id_col = '_id' in headers
+    if has_id_col:
+        logger.info('_id column is present')
+    else:
+        logger.info('_id column is NOT present')
+
     with UnknownEncodingStream(table_filepath, file_format, decoding_result,
                                skip_rows=skip_rows,
                                post_parse=[type_converter.convert_types], dialect=dialect,
                                force_encoding=bool(encoding),
                                logger=(logger if not has_logged_dialect else None)) as stream:
         has_logged_dialect = True
-        def row_iterator():
-            for row in stream:
-                data_row = {}
-                for index, cell in enumerate(row):
-                    data_row[headers[index]] = cell
-                yield data_row
-        result = row_iterator()
-
+        # (canada fork only): serialize arrays
+        # moved headers_dicts above row_iterator
         headers_dicts = [dict(id=field[0], type=TYPE_MAPPING[str(field[1])])
                          for field in zip(headers, types)]
 
         # Maintain data dictionaries from matching column names
         if existing_info:
+            # (canada fork only): support more types (namely _text[] arrays)
+            # NOTE: this only adds support for the type_overrides, it does NOT
+            #       add support for the type guessing.
+            _supported_types = list(_TYPE_MAPPING.values())
+            _supported_types += [
+                '_text',
+                'smallint',
+                'int2',
+                'int',
+                'int4',
+                'int8',
+                'int16',
+                'bigint',
+                'real',
+                'float',
+                'float4',
+                'float8',
+                'double',
+                'timestamptz',
+                'date',
+                'timez',
+                'time',
+                'interval',
+                'boolean',
+                'bool'
+            ]
             for h in headers_dicts:
                 if h['id'] in existing_info:
                     h['info'] = existing_info[h['id']]
                     # create columns with types user requested
                     type_override = existing_info[h['id']].get('type_override')
-                    if type_override in list(_TYPE_MAPPING.values()):
+                    if type_override in _supported_types:
                         h['type'] = type_override
 
-        logger.info('Determined headers and types: %s', headers_dicts)
+        # (canada fork only): serialize arrays
+        array_fields = {
+            f['id']
+            for f in headers_dicts
+            if f.get('type') == '_text'
+        }
+        array_indices = {
+            i for i, f in enumerate(headers_dicts)
+            if f['id'] in array_fields
+        }
+
+        def row_iterator():
+            for row in stream:
+                data_row = {}
+                for index, cell in enumerate(row):
+                    # (canada fork only): strip trailing whitespace from cell values
+                    # (canada fork only): serialize arrays
+                    if isinstance(cell, str):
+                        cell = cell.strip()
+                        if index in array_indices and cell:
+                            cell = cell.split(',')
+                    data_row[headers[index]] = cell
+                yield data_row
+        result = row_iterator()
+
+        logger.info('Determined headers and types: %s',
+                    [h for h in headers_dicts if h['id'] != '_id'])
 
         '''
         Delete or truncate existing datastore table before proceeding,
@@ -536,7 +714,10 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
         And if the fields have significantly changed, it may also fail.
         '''
         if existing:
-            if _fields_match(headers_dicts, existing_fields, logger):
+            # (canada fork only): force table recreation
+            if force_table_regen:
+                logger.info('Forcing table regeneration...')
+            if not force_table_regen and _fields_match(headers_dicts, existing_fields, logger):
                 logger.info('Clearing records for "%s" from DataStore.', resource_id)
                 _clear_datastore_resource(resource_id)
             else:
@@ -545,18 +726,47 @@ def load_table(table_filepath, resource_id, mimetype='text/csv', dialect=None, e
 
         logger.info('Copying to database...')
         count = 0
+
+        # (canada fork only): open_canada_id support
+        if recomb_edit_using__id and has_id_col:
+            # if the original file has the _id col,
+            # expect the _id psql column insertion
+            logger.info('Inserting with _id values...')
+
         # Some types cannot be stored as empty strings and must be converted to None,
         # https://github.com/ckan/ckanext-xloader/issues/182
         non_empty_types = ['timestamp', 'numeric']
+        # (canada fork only): don't constantly call datastore_create
+        created_table = False
+        method = None
+        # (canada fork only): recombinant special types
+        for h in headers_dicts:
+            if h['type'] in ('year', 'month'):
+                h['type'] = 'int'
+            if h['type'] == 'money':
+                h['type'] = 'numeric'
+        # (canada fork only): open_canada_id support
+        if recomb_edit_using__id or has_id_col:
+            # always ignore _id csv col header or else datastore_create will fail.
+            headers_dicts = [h for h in headers_dicts if h['id'] != '_id']
+            method = 'insert'
         for i, records in enumerate(chunky(result, 250)):
             count += len(records)
             # (canada fork only): remove excessive logging
             #logger.info('Saving chunk %s', i)
             for row in records:
                 for column_index, column_name in enumerate(row):
-                    if headers_dicts[column_index]['type'] in non_empty_types and row[column_name] == '':
+                    # (canada fork only): open_canada_id support
+                    if ((recomb_edit_using__id and has_id_col) or has_id_col) and column_name == '_id':
+                        continue
+                    _ci = column_index if not has_id_col else column_index - 1
+                    if headers_dicts[_ci]['type'] in non_empty_types and row[column_name] == '':
                         row[column_name] = None
-            send_resource_to_datastore(resource_id, headers_dicts, records)
+            # (canada fork only): don't constantly call datastore_create
+            send_resource_to_datastore(resource_id, headers_dicts, records, created_table, method)
+            if not created_table:
+                logger.info('Created/updated DataStore table %s' % resource_id)
+            created_table = True
         logger.info('...copying done')
 
     if count:
@@ -617,27 +827,44 @@ def chunky(iterable, n):
         item = list(itertools.islice(it, n))
 
 
-def send_resource_to_datastore(resource_id, headers, records):
+# (canada fork only): don't constantly call datastore_create
+def send_resource_to_datastore(resource_id, headers, records, created_table,
+                               method = None):
     """
     Stores records in CKAN datastore
     """
+    # (canada fork only): don't constantly call datastore_create
     request = {'resource_id': resource_id,
                'fields': headers,
-               'force': True,
-               'records': records}
+               'force': True}
 
-    from ckan import model
-    context = {'model': model, 'ignore_auth': True}
+    # (canada fork only): fresh context
+    context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
+
+    # (canada fork only): don't constantly call datastore_create
+    if not created_table:
+        try:
+            p.toolkit.get_action('datastore_create')(context, request)
+        except p.toolkit.ValidationError as e:
+            raise LoaderError('Validation error creating table: {}'.format(str(e)))
+
+    # (canada fork only): don't constantly call datastore_create
+    request = {'resource_id': resource_id,
+               'records': records,
+               'force': True}
+    if method:
+        request['method'] = method
+    context = p.toolkit.fresh_context({'model': model, 'ignore_auth': True})
     try:
-        p.toolkit.get_action('datastore_create')(context, request)
+        p.toolkit.get_action('datastore_upsert')(context, request)
     except p.toolkit.ValidationError as e:
         raise LoaderError('Validation error writing rows to db: {}'
                           .format(str(e)))
 
 
 def delete_datastore_resource(resource_id):
-    from ckan import model
-    context = {'model': model, 'user': '', 'ignore_auth': True, 'agent': 'xloader'}
+    # (canada fork only): fresh context
+    context = p.toolkit.fresh_context({'model': model, 'user': '', 'ignore_auth': True, 'agent': 'xloader'})
     try:
         p.toolkit.get_action('datastore_delete')(context, dict(
             id=resource_id, force=True))

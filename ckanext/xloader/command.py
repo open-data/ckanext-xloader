@@ -10,8 +10,18 @@ import logging
 # (canada fork only): ckan.plugins.toolkit
 import ckan.plugins.toolkit as tk
 
-from ckanext.xloader.jobs import xloader_data_into_datastore_
+# (canada fork only): local callback
+from ckanext.xloader.jobs import xloader_data_into_datastore_, callback_xloader_hook
 from ckanext.xloader.utils import XLoaderFormats
+# (canada fork only): handle job state for sync mode
+import traceback
+from ckanext.xloader import db
+from ckanext.xloader.job_exceptions import JobError
+import sqlalchemy as sa
+
+# (canada fork only): handle job state for sync mode
+log = logging.getLogger(__name__)
+from ckanext.xloader.jobs import _get_logger
 
 
 class XloaderCmd:
@@ -31,7 +41,8 @@ class XloaderCmd:
         logger.setLevel(logging.DEBUG)
         logger.propagate = False  # in case the config
 
-    def _submit_all_existing(self, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_all_existing(self, sync=False, queue=None, force_table_regen=False):
         from ckanext.datastore.backend \
             import get_all_resources_ids_in_datastore
         resource_ids = get_all_resources_ids_in_datastore()
@@ -46,9 +57,11 @@ class XloaderCmd:
                 print('  Skipping resource {} found in datastore but not in '
                       'metadata'.format(resource_id))
                 continue
-            self._submit_resource(resource_dict, user, indent=2, sync=sync, queue=queue)
+            self._submit_resource(resource_dict, user, indent=2, sync=sync, queue=queue,
+                                  force_table_regen=force_table_regen)
 
-    def _submit_all(self, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_all(self, sync=False, queue=None, force_table_regen=False):
         # submit every package
         # for each package in the package list,
         #   submit each resource w/ _submit_package
@@ -59,9 +72,12 @@ class XloaderCmd:
         user = tk.get_action('get_site_user')(
             {'ignore_auth': True}, {})
         for p_id in package_list:
-            self._submit_package(p_id, user, indent=2, sync=sync, queue=queue)
+            self._submit_package(p_id, user, indent=2, sync=sync, queue=queue,
+                                 force_table_regen=force_table_regen)
 
-    def _submit_package(self, pkg_id, user=None, indent=0, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_package(self, pkg_id, user=None, indent=0, sync=False, queue=None,
+                        force_table_regen=False):
         indentation = ' ' * indent
         if not user:
             user = tk.get_action('get_site_user')(
@@ -81,7 +97,8 @@ class XloaderCmd:
         for resource in pkg['resources']:
             try:
                 resource['package_name'] = pkg['name']  # for debug output
-                self._submit_resource(resource, user, indent=indent + 2, sync=sync, queue=queue)
+                self._submit_resource(resource, user, indent=indent + 2, sync=sync, queue=queue,
+                                      force_table_regen=force_table_regen)
             except Exception as e:
                 self.error_occured = True
                 print(str(e))
@@ -89,7 +106,9 @@ class XloaderCmd:
                     resource['id']))
                 continue
 
-    def _submit_resource(self, resource, user, indent=0, sync=False, queue=None):
+    # (canada fork only): force table recreation
+    def _submit_resource(self, resource, user, indent=0, sync=False, queue=None,
+                         force_table_regen=False):
         '''resource: resource dictionary
         '''
         indentation = ' ' * indent
@@ -139,8 +158,9 @@ class XloaderCmd:
                         original_url = original_url[len(f'/{_lang}'):]
             # (canada fork only): fix TypeErrors
             # TODO: upstream contrib??
-            job_dict = {
-                'status': 'complete',
+            # (canada fork only): handle job state for sync mode
+            _input_dict = {
+                'job_type': 'xloader_to_datastore',
                 'metadata': {
                     'ignore_hash': True,
                     # (canada fork only): do not store site_url
@@ -152,8 +172,54 @@ class XloaderCmd:
                     'original_url': original_url,
                 }
             }
-            logger = logging.getLogger('ckanext.xloader.cli')
-            xloader_data_into_datastore_(input_dict, job_dict, logger)
+            # (canada fork only): handle job state for sync mode
+            job_id = f'{resource["id"]}-sync'
+            job_dict = dict(metadata=_input_dict['metadata'], status='running', job_id=job_id)
+            logger = _get_logger(True, job_id)
+
+            # (canada fork only): local callback
+            # (canada fork only): handle job state for sync mode
+            callback_xloader_hook(job_dict=job_dict, logger=logger)
+            db.init(tk.config)
+
+            errored = False
+            try:
+                db.drop_job(job_id)
+                # Store details of the job in the db
+                job_dict['error'] = ''
+                db.add_pending_job(job_id, **_input_dict)
+                xloader_data_into_datastore_(input_dict, job_dict, logger,
+                                             force_table_regen=force_table_regen)
+                job_dict['status'] = 'complete'
+                job_dict['error'] = ''
+                db.mark_job_as_completed(job_id, job_dict)
+            except sa.exc.IntegrityError as e:
+                db.mark_job_as_errored(job_id, str(e))
+                job_dict['status'] = 'error'
+                job_dict['error'] = str(e)
+                log.error('xloader error: job_id %s already exists', job_id)
+                errored = True
+            except JobError as e:
+                db.mark_job_as_errored(job_id, str(e))
+                job_dict['status'] = 'error'
+                job_dict['error'] = str(e)
+                log.error('xloader error: %s, %s', e, traceback.format_exc())
+                errored = True
+            except Exception as e:
+                # NOTE: sync mode does not do retries
+                db.mark_job_as_errored(
+                    job_id, traceback.format_tb(sys.exc_info()[2])[-1] + repr(e))
+                job_dict['status'] = 'error'
+                job_dict['error'] = str(e)
+                log.error('xloader error: %s, %s', e, traceback.format_exc())
+                errored = True
+            finally:
+                # job_dict is defined in xloader_hook's docstring
+                # (canada fork only): local callback
+                is_saved_ok = callback_xloader_hook(job_dict=job_dict, logger=logger)
+                errored = errored or not is_saved_ok
+            if errored:
+                print('XLoadering in sync mode failed for Resource: %s' % resource['id'])
         else:
             if queue:
                 data_dict['queue'] = queue

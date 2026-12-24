@@ -163,7 +163,8 @@ def xloader_data_into_datastore(input):
     return 'error' if errored else None
 
 
-def xloader_data_into_datastore_(input, job_dict, logger):
+# (canada fork only): force table recreation
+def xloader_data_into_datastore_(input, job_dict, logger, force_table_regen=False):
     '''This function:
     * downloads the resource (metadata) from CKAN
     * downloads the data
@@ -230,7 +231,9 @@ def xloader_data_into_datastore_(input, job_dict, logger):
                 .get(resource.get('format', '').lower(), None),
             # (canada fork only): adds in encoding argument to pass static/resource encoding
             encoding=validation_options.get('encoding', None),
-            logger=logger)
+            logger=logger,
+            # (canada fork only): force table recreation
+            force_table_regen=force_table_regen)
         loader.calculate_record_count(
             resource_id=resource['id'], logger=logger)
         set_datastore_active(data, resource, logger)
@@ -257,7 +260,9 @@ def xloader_data_into_datastore_(input, job_dict, logger):
                                 .get(resource.get('format', '').lower(), None),
                             # (canada fork only): adds in encoding argument to pass static/resource encoding
                             encoding=validation_options.get('encoding', None),
-                            logger=logger)
+                            logger=logger,
+                            # (canada fork only): force table recreation
+                            force_table_regen=force_table_regen)
         except errors.QueryCanceled as e:  # (canada fork only): handle db timeouts
             # (canada fork only): always close tmp file on exceptions
             # TODO: upstream contrib??
