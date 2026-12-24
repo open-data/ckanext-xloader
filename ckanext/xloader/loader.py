@@ -460,6 +460,34 @@ def load_csv(csv_filepath, resource_id, mimetype='text/csv', dialect=None, encod
                                 encoding='UTF8',
                             ),
                             f)
+                        # (canada fork only): open_canada_id support
+                        if has_id_col:
+                            logger.info('Resetting _id sequence...')
+                            table = identifier(resource_id)
+                            cur.execute(
+                                """
+                                SELECT pg_get_serial_sequence(%s, '_id')
+                                """,
+                                (resource_id,)
+                            )
+                            sequence = cur.fetchone()[0]
+                            if sequence:
+                                cur.execute(
+                                    """
+                                    SELECT setval(
+                                        %s::regclass,
+                                        GREATEST(
+                                            COALESCE(
+                                                (SELECT MAX("_id") FROM {table}),
+                                                1
+                                            ),
+                                            nextval(%s::regclass)
+                                        ),
+                                        true
+                                    )
+                                    """.format(table=table),
+                                    (sequence, sequence)
+                                )
                     except psycopg2.DataError as e:
                         # e is a str but with foreign chars e.g.
                         # 'extra data: "paul,pa\xc3\xbcl"\n'

@@ -21,6 +21,7 @@ import sqlalchemy as sa
 
 # (canada fork only): handle job state for sync mode
 log = logging.getLogger(__name__)
+from ckanext.xloader.jobs import _get_logger
 
 
 class XloaderCmd:
@@ -171,25 +172,26 @@ class XloaderCmd:
                     'original_url': original_url,
                 }
             }
-            job_dict = dict(metadata=_input_dict['metadata'], status='running')
-            # 'status': 'complete',
-            logger = logging.getLogger('ckanext.xloader.cli')
+            # (canada fork only): handle job state for sync mode
+            job_id = f'{resource["id"]}-sync'
+            job_dict = dict(metadata=_input_dict['metadata'], status='running', job_id=job_id)
+            logger = _get_logger(True, job_id)
 
             # (canada fork only): local callback
             # (canada fork only): handle job state for sync mode
             callback_xloader_hook(job_dict=job_dict, logger=logger)
             db.init(tk.config)
 
-            # (canada fork only): handle job state for sync mode
-            job_id = f'{resource["id"]}-sync'
             errored = False
             try:
                 db.drop_job(job_id)
                 # Store details of the job in the db
+                job_dict['error'] = ''
                 db.add_pending_job(job_id, **_input_dict)
                 xloader_data_into_datastore_(input_dict, job_dict, logger,
                                              force_table_regen=force_table_regen)
                 job_dict['status'] = 'complete'
+                job_dict['error'] = ''
                 db.mark_job_as_completed(job_id, job_dict)
             except sa.exc.IntegrityError as e:
                 db.mark_job_as_errored(job_id, str(e))
